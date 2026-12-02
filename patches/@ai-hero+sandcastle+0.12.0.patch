@@ -1,5 +1,36 @@
+diff --git a/node_modules/@ai-hero/sandcastle/dist/index.d.ts b/node_modules/@ai-hero/sandcastle/dist/index.d.ts
+index e451924..a6b81a3 100644
+--- a/node_modules/@ai-hero/sandcastle/dist/index.d.ts
++++ b/node_modules/@ai-hero/sandcastle/dist/index.d.ts
+@@ -532,6 +532,8 @@ interface RunOptions<A extends AgentProvider = AgentProvider> {
+     readonly promptArgs?: PromptArgs;
+     /** Logging mode (default: { type: 'file' } with auto-generated path under .sandcastle/logs/) */
+     readonly logging?: LoggingOption;
++    /** Suppress the Started and tail -f console lines for file logging. Default: false; log files are unchanged. */
++    readonly suppressStartup?: boolean;
+     /** Substring(s) the agent emits to stop the iteration loop early. Matched via `includes` against agent output. (default: `"<promise>COMPLETE</promise>"`) */
+     readonly completionSignal?: string | string[];
+     /** Idle timeout in seconds. If the agent produces no output for this long, it fails. Default: 600 (10 minutes) */
+@@ -755,6 +757,8 @@ interface ResumeSandboxRunResultOptions {
+     readonly name?: string;
+     /** Logging mode. */
+     readonly logging?: LoggingOption;
++    /** Suppress the Started and tail -f console lines for file logging. Default: false; log files are unchanged. */
++    readonly suppressStartup?: boolean;
+     /**
+      * An `AbortSignal` that cancels the run when aborted.
+      *
+@@ -957,6 +961,8 @@ interface WorktreeRunOptions {
+     readonly name?: string;
+     /** Logging mode. */
+     readonly logging?: LoggingOption;
++    /** Suppress the Started and tail -f console lines for file logging. Default: false; log files are unchanged. */
++    readonly suppressStartup?: boolean;
+     /** Hooks to run during sandbox lifecycle */
+     readonly hooks?: SandboxHooks;
+     /** Environment variables to inject into the sandbox. */
 diff --git a/node_modules/@ai-hero/sandcastle/dist/index.js b/node_modules/@ai-hero/sandcastle/dist/index.js
-index 2a1d6d7..043bd6a 100644
+index 2a1d6d7..9dcc3a4 100644
 --- a/node_modules/@ai-hero/sandcastle/dist/index.js
 +++ b/node_modules/@ai-hero/sandcastle/dist/index.js
 @@ -298,7 +298,8 @@ var invokeAgent = (sandbox, sandboxRepoDir, prompt, provider, idleTimeoutMs, com
@@ -38,7 +69,31 @@ index 2a1d6d7..043bd6a 100644
              );
              textBuffer.dispose();
              yield* display.status(label("Agent stopped"), "info");
-@@ -1674,6 +1694,7 @@ var buildSandboxHandle = (ctx, close) => {
+@@ -902,6 +922,7 @@ Emit only a corrected <${error.tag}> block. Do not change files or run commands.
+ var DEFAULT_MAX_ITERATIONS = 1;
+ var sanitizeBranchForFilename = (branch) => branch.replace(/[/\\:*?"<>|]/g, "-");
+ var printFileDisplayStartup = (options) => {
++  if (options.suppressStartup) return;
+   const name = options.agentName ?? "Agent";
+   const label = styleText("bold", `[${name}]`);
+   const branchPart = options.branch ? ` on branch ${options.branch}` : "";
+@@ -1075,6 +1096,7 @@ async function run(options) {
+   const displayLayer = resolvedLogging.type === "file" ? (() => {
+     printFileDisplayStartup({
+       logPath: resolvedLogging.path,
++      suppressStartup: options.suppressStartup,
+       agentName: options.name,
+       branch: resolvedBranch,
+       hostRepoDir
+@@ -1641,6 +1663,7 @@ var buildSandboxHandle = (ctx, close) => {
+       const runDisplayLayer = resolvedLogging.type === "file" ? (() => {
+         printFileDisplayStartup({
+           logPath: resolvedLogging.path,
++          suppressStartup: runOptions.suppressStartup,
+           agentName: runOptions.name,
+           branch
+         });
+@@ -1674,6 +1697,7 @@ var buildSandboxHandle = (ctx, close) => {
          streamEmitterLayer
        );
        let result;
@@ -46,7 +101,7 @@ index 2a1d6d7..043bd6a 100644
        try {
          result = await Effect_exports.runPromise(
            Effect_exports.gen(function* () {
-@@ -1695,7 +1716,11 @@ var buildSandboxHandle = (ctx, close) => {
+@@ -1695,7 +1719,11 @@ var buildSandboxHandle = (ctx, close) => {
                skipPromptExpansion: isInlinePrompt,
                timeouts,
                keepSourceBranch: mergeToHead
@@ -59,7 +114,7 @@ index 2a1d6d7..043bd6a 100644
              const completion = buildCompletionMessage(
                orchestrateResult.completionSignal,
                orchestrateResult.iterations.length
-@@ -1711,6 +1736,8 @@ var buildSandboxHandle = (ctx, close) => {
+@@ -1711,6 +1739,8 @@ var buildSandboxHandle = (ctx, close) => {
          );
        } catch (error) {
          runOptions.signal?.throwIfAborted();
@@ -68,3 +123,31 @@ index 2a1d6d7..043bd6a 100644
          throw error;
        }
        const baseResult = {
+@@ -2467,6 +2497,7 @@ var createWorktree = async (options) => {
+       const runDisplayLayer = resolvedLogging.type === "file" ? (() => {
+         printFileDisplayStartup({
+           logPath: resolvedLogging.path,
++          suppressStartup: opts.suppressStartup,
+           agentName: opts.name,
+           branch: worktreeInfo.branch
+         });
+diff --git a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
+index 0000000..0000000 100644
+--- a/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
++++ b/node_modules/@ai-hero/sandcastle/dist/chunk-VOG34SRF.js
+@@ -25227,9 +25227,12 @@
+     )
+   );
+   if (fetchResult._tag === "Left") {
+-    console.log(
+-      `Could not fetch from origin (reusing worktree at ${worktreePath} as-is, branch '${branch}')`
+-    );
++    // A branch never pushed has nothing on origin to refresh from: not worth a line.
++    if (!/couldn't find remote ref/.test(String(fetchResult.left?.message ?? ""))) {
++      console.log(
++        `Could not fetch from origin (reusing worktree at ${worktreePath} as-is, branch '${branch}')`
++      );
++    }
+     return;
+   }
+   const before2 = yield* execGit(["rev-parse", "HEAD"], worktreePath).pipe(
