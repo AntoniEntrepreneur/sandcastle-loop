@@ -9,6 +9,7 @@ import { exportPrBody, packOwnedFiles } from "./exportPlan.mts";
 test("pack-owned files are the loop and the engine patch, never the project's own", () => {
   const tracked = [
     ".sandcastle/main.mts",
+    ".sandcastle/sandcastle.mk",
     ".sandcastle/lib/groups.mts",
     ".sandcastle/lib/landRun.mts",
     ".sandcastle/lib/landRun.test.mts",
@@ -35,6 +36,7 @@ test("pack-owned files are the loop and the engine patch, never the project's ow
     ".sandcastle/lib/landRun.test.mts",
     ".sandcastle/lib/runLock.mts",
     ".sandcastle/main.mts",
+    ".sandcastle/sandcastle.mk",
     "patches/@ai-hero+sandcastle+0.12.0.patch",
   ]);
 });

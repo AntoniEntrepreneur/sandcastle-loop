@@ -1,6 +1,6 @@
 {
   "engineVersion": "0.12.0",
-  "sourceCommit": "1195a2269b10161b087587edc4ab2742e0b00e4b",
+  "sourceCommit": "d4b1ce4b4c8869e72fc65142dafb0d28e157221d",
   "files": [
     ".sandcastle/.gitignore",
     ".sandcastle/cli.test.mts",
@@ -74,6 +74,7 @@
     ".sandcastle/notify.mts",
     ".sandcastle/pr-prompt.md",
     ".sandcastle/review-prompt.md",
+    ".sandcastle/sandcastle.mk",
     "patches/@ai-hero+sandcastle+0.12.0.patch"
   ],
   "projectFiles": [
