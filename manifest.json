@@ -1,11 +1,13 @@
 {
   "engineVersion": "0.12.0",
-  "sourceCommit": "d4b1ce4b4c8869e72fc65142dafb0d28e157221d",
+  "sourceCommit": "fe7ed2caf90d280cc3771cc5c86931857556b2d9",
   "files": [
+    ".agents/hooks/git_guard.py",
     ".sandcastle/.gitignore",
     ".sandcastle/cli.test.mts",
     ".sandcastle/export.mts",
     ".sandcastle/implement-prompt.md",
+    ".sandcastle/lib/agentFacts.mts",
     ".sandcastle/lib/antigravity.mts",
     ".sandcastle/lib/antigravity.test.mts",
     ".sandcastle/lib/checkSlots.mts",
@@ -83,5 +85,111 @@
     ".sandcastle/project-notes.md",
     ".sandcastle/Dockerfile",
     ".sandcastle/CODING_STANDARDS.md"
-  ]
+  ],
+  "agents": {
+    "claude": {
+      "hooksFile": ".claude/settings.json",
+      "guardHook": {
+        "hooks": {
+          "PreToolUse": [
+            {
+              "matcher": "Bash",
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.agents/hooks/git_guard.py claude"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "skillsDir": ".claude/skills",
+      "configFields": {
+        "required": [],
+        "optional": []
+      },
+      "dockerfile": [
+        "claude\\.ai/install\\.sh"
+      ],
+      "signIn": "CLAUDE_CODE_OAUTH_TOKEN"
+    },
+    "agy": {
+      "hooksFile": ".agents/hooks.json",
+      "guardHook": {
+        "git-guard": {
+          "PreToolUse": [
+            {
+              "matcher": "run_command",
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "python3 hooks/git_guard.py agy"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "skillsDir": ".agents/skills",
+      "configFields": {
+        "required": [],
+        "optional": []
+      },
+      "dockerfile": [
+        "antigravity\\.google/cli/install\\.sh"
+      ],
+      "signIn": "agy"
+    },
+    "codex": {
+      "hooksFile": ".codex/hooks.json",
+      "guardHook": {
+        "hooks": {
+          "PreToolUse": [
+            {
+              "matcher": "^Bash$",
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "python3 \"$(git rev-parse --show-toplevel)/.agents/hooks/git_guard.py\" codex",
+                  "timeout": 10
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "skillsDir": ".agents/skills",
+      "configFields": {
+        "required": [
+          "codexHooksFile"
+        ],
+        "optional": [
+          "codexRulesDir"
+        ]
+      },
+      "dockerfile": [
+        "npm install -g --prefix /home/agent/\\.local @openai/codex@",
+        "mkdir -p /home/agent/\\.codex/sessions"
+      ],
+      "signIn": "codex login"
+    }
+  },
+  "dockerfileShared": [
+    "^ARG AGENT_UID",
+    "^ARG AGENT_GID",
+    "/home/agent/\\.local/bin",
+    "\\bgit\\b",
+    "\\bgh\\b",
+    "python3",
+    "ENTRYPOINT \\[\"sleep\", \"infinity\"\\]"
+  ],
+  "skills": {
+    "pr": [
+      ".sandcastle/pr-prompt.md"
+    ],
+    "tdd": [
+      ".sandcastle/implement-prompt.md"
+    ]
+  }
 }

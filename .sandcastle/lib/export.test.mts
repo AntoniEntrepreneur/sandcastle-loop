@@ -8,6 +8,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+import { packManifest } from "./exportPlan.mts";
+
 const exporter = fileURLToPath(new URL("../export.mts", import.meta.url));
 const realGit = execFileSync("which", ["git"], { encoding: "utf-8" }).trim();
 
@@ -46,12 +48,15 @@ function fixture() {
   put(source, "patches/@ai-hero+sandcastle+0.12.0.patch", "engine patch\n");
   put(source, "patches/other+1.0.0.patch", "other patch\n");
   put(source, "package-lock.json", JSON.stringify({ packages: { "node_modules/@ai-hero/sandcastle": { version: "0.12.0" } } }));
+  // The exporter refuses to run unless the source commit holds its own code.
+  const exporterFiles = [".sandcastle/export.mts", ".sandcastle/lib/agentFacts.mts", ".sandcastle/lib/exportPlan.mts"];
+  for (const path of exporterFiles) put(source, path, readFileSync(new URL(`../../${path}`, import.meta.url), "utf-8"));
   const previous = commit(source, "Initial loop");
-  const files = [".sandcastle/lib/check.test.mjs", ".sandcastle/main.mts", "patches/@ai-hero+sandcastle+0.12.0.patch"];
+  const files = [...exporterFiles, ".sandcastle/lib/check.test.mjs", ".sandcastle/main.mts", "patches/@ai-hero+sandcastle+0.12.0.patch"].sort();
   for (const path of files) put(pack, path, readFileSync(join(source, path), "utf-8"));
   put(pack, "examples/iletobedzie/sandcastle.config.mts", "project setup\n");
   put(pack, "README.md", "Pack-owned separately from export\n");
-  put(pack, "manifest.json", JSON.stringify({ engineVersion: "0.12.0", sourceCommit: previous, files, projectFiles: [".sandcastle/sandcastle.config.mts"] }, null, 2) + "\n");
+  put(pack, "manifest.json", JSON.stringify(packManifest({ engineVersion: "0.12.0", sourceCommit: previous, files, projectFiles: [".sandcastle/sandcastle.config.mts"] }), null, 2) + "\n");
   commit(pack, "Previous export");
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -115,6 +120,7 @@ test("export stays at its resolved commit when the source ref moves", () => {
   try {
     put(f.source, ".sandcastle/main.mts", "pinned bytes\n");
     put(f.source, ".sandcastle/pinned.mts", "pinned file\n");
+    put(f.source, ".agents/hooks/git_guard.py", "pinned guard\n");
     put(f.source, ".sandcastle/lib/landRun.mts", "export const land = true;\n");
     put(f.source, ".sandcastle/sandcastle.config.mts", "pinned setup\n");
     put(f.source, "package-lock.json", JSON.stringify({ packages: { "node_modules/@ai-hero/sandcastle": { version: "0.12.1" } } }));
@@ -133,6 +139,9 @@ test("export stays at its resolved commit when the source ref moves", () => {
     assert.equal(manifest.sourceCommit, pinned);
     assert.equal(manifest.engineVersion, "0.12.1");
     assert.ok(manifest.files.includes(".sandcastle/pinned.mts"));
+    assert.ok(manifest.files.includes(".agents/hooks/git_guard.py"));
+    assert.equal(readFileSync(join(artifact, ".agents/hooks/git_guard.py"), "utf-8"), "pinned guard\n");
+    assert.deepEqual(Object.keys(manifest.agents), ["claude", "agy", "codex"]);
     assert.ok(manifest.files.includes(".sandcastle/lib/landRun.mts"));
     assert.equal(readFileSync(join(artifact, ".sandcastle/lib/landRun.mts"), "utf-8"), "export const land = true;\n");
     assert.ok(!manifest.files.includes(".sandcastle/later.mts"));
@@ -202,6 +211,19 @@ test("an unrelated source commit produces no publication", () => {
     assert.ok(!existsSync(join(f.root, "published")));
     assert.ok(!f.commands().some((args) => args[0] === "gh" || args[1] === "push" || args[0] === "node"));
     assert.equal(JSON.parse(readFileSync(join(f.pack, "manifest.json"), "utf-8")).sourceCommit, f.previous);
+  } finally { f.cleanup(); }
+});
+
+/** A checkout behind the source ref would list and describe the pack with old code. */
+test("an exporter that differs from the source commit refuses to publish", () => {
+  const f = fixture();
+  try {
+    put(f.source, ".sandcastle/lib/exportPlan.mts", "newer plan\n");
+    const pinned = commit(f.source, "Change what an export takes");
+    const result = f.run(pinned);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /differs from origin\/main \(lib\/exportPlan\.mts\)/);
+    assert.ok(!f.commands().some((args) => args[1] === "clone" || args[1] === "push" || args[0] === "gh"));
   } finally { f.cleanup(); }
 });
 
