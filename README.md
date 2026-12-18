@@ -21,7 +21,7 @@ Once a second project uses the loop, this repo becomes the source and exports st
 
 | Path | Owned by | Update overwrites it? |
 |---|---|---|
-| `.sandcastle/main.mts`, `notify.mts`, `export.mts`, `lib/*`, the four `*-prompt.md` files, `.sandcastle/.gitignore` | the pack | yes |
+| `.sandcastle/main.mts`, `notify.mts`, `export.mts`, `sandcastle.mk`, `lib/*`, the four `*-prompt.md` files, `.sandcastle/.gitignore` | the pack | yes |
 | `patches/@ai-hero+sandcastle+<version>.patch` (keeps a dead implementer's session so the next run resumes it; dropped once the engine ships the fix) | the pack | yes |
 | `examples/iletobedzie/`: `sandcastle.config.mts`, `project-notes.md`, `Dockerfile`, `CODING_STANDARDS.md` | the project | no: written once at install, as a draft from these examples |
 | `manifest.json`: engine version, source commit, the pack-owned file list | the pack | n/a |
@@ -41,9 +41,10 @@ Then ask Claude Code to `/setup-sandcastle`. It:
 1. copies the latest tag's pack-owned files and the engine patch in;
 2. drafts the four project-owned files by reading the project, and shows them to you before writing;
 3. adds `@ai-hero/sandcastle` (the version in `manifest.json`), `tsx` and `patch-package` to `package.json`, with `"sandcastle": "npx tsx .sandcastle/main.mts"` and `"postinstall": "patch-package"`;
-4. records the version and each pack-owned file's hash in `.sandcastle/pack.json`.
+4. adds `include .sandcastle/sandcastle.mk` to the end of the project's Makefile, creating one if there is none;
+5. records the version and each pack-owned file's hash in `.sandcastle/pack.json`.
 
-Run the loop with `npm run sandcastle`. It needs Docker running and a gitignored `.sandcastle/.env` holding `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and `GH_TOKEN`. The skill walks you through both.
+Run the loop with `npm run sandcastle` or `make sandcastle`. It needs Docker running and a gitignored `.sandcastle/.env` holding `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and `GH_TOKEN`. The skill walks you through both.
 
 ## Update a project
 
