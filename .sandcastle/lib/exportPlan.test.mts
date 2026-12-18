@@ -10,17 +10,30 @@ test("pack-owned files are the loop and the engine patch, never the project's ow
   const tracked = [
     ".sandcastle/main.mts",
     ".sandcastle/lib/groups.mts",
+    ".sandcastle/lib/landRun.mts",
+    ".sandcastle/lib/landRun.test.mts",
+    ".sandcastle/lib/landAdapters.mts",
+    ".sandcastle/lib/landAdapters.test.mts",
+    ".sandcastle/lib/conflictProbe.mts",
+    ".sandcastle/lib/runLock.mts",
     ".sandcastle/sandcastle.config.mts",
+    ".sandcastle/sandcastle.config.test.mts",
     ".sandcastle/Dockerfile",
     ".sandcastle/project-notes.md",
     ".sandcastle/CODING_STANDARDS.md",
     "patches/@ai-hero+sandcastle+0.12.0.patch",
     "patches/other+1.0.0.patch",
-    "backend/main.py",
+    "app/main.ts",
   ];
 
   assert.deepEqual(packOwnedFiles(tracked), [
+    ".sandcastle/lib/conflictProbe.mts",
     ".sandcastle/lib/groups.mts",
+    ".sandcastle/lib/landAdapters.mts",
+    ".sandcastle/lib/landAdapters.test.mts",
+    ".sandcastle/lib/landRun.mts",
+    ".sandcastle/lib/landRun.test.mts",
+    ".sandcastle/lib/runLock.mts",
     ".sandcastle/main.mts",
     "patches/@ai-hero+sandcastle+0.12.0.patch",
   ]);

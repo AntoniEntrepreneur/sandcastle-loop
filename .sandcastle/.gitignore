@@ -2,3 +2,4 @@
 logs/
 worktrees/
 cache/
+run.lock

@@ -6,22 +6,31 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+
+import { probeConflicts } from "./conflictProbe.mts";
 
 import {
   catchUpWithRemote,
+  foreignWorktreeHolding,
   doneIssues,
   gitAnswered,
+  hasImplementerComplete,
+  hasReviewerComplete,
   isBatchBranchShipped,
   isBehind,
   isStale,
   markDone,
+  markImplementerComplete,
+  markPrWritten,
+  markReviewerComplete,
   mergeEach,
   prunableBranches,
   readyToMerge,
+  recordedPr,
   saveWorktree,
   cleanTree,
   unfinishedBranches,
@@ -33,7 +42,8 @@ function git(cwd: string, args: string[]): string {
 
 /** A throwaway repo with an initial commit on `main`, cleaned up after the test. */
 function makeRepo(): { dir: string; cleanup: () => void } {
-  const dir = mkdtempSync(join(tmpdir(), "gitfacts-test-"));
+  // Canonical, so paths match what git reports (macOS /var is a symlink to /private/var).
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "gitfacts-test-")));
   git(dir, ["init", "--initial-branch=main", "--quiet"]);
   git(dir, ["config", "user.email", "test@example.com"]);
   git(dir, ["config", "user.name", "Test"]);
@@ -48,6 +58,190 @@ function commitFile(cwd: string, name: string, contents: string, message: string
   git(cwd, ["add", "-A"]);
   git(cwd, ["commit", "-m", message, "--quiet"]);
 }
+
+test("the conflict probe distinguishes clean and conflicting PR heads against the base", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    git(dir, ["checkout", "-b", "conflicting", "main", "--quiet"]);
+    commitFile(dir, "README.md", "PR change\n", "change shared file");
+    git(dir, ["checkout", "-b", "clean", "main", "--quiet"]);
+    commitFile(dir, "new.txt", "independent\n", "add independent file");
+    git(dir, ["checkout", "main", "--quiet"]);
+    commitFile(dir, "README.md", "base change\n", "advance base");
+
+    assert.deepEqual(probeConflicts(dir, "main", ["clean", "conflicting"]).base, [
+      { head: "clean", clean: true },
+      { head: "conflicting", clean: false },
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("the conflict probe reports every PR pair independently of PR conflicts with the base", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    git(dir, ["checkout", "-b", "one", "main", "--quiet"]);
+    commitFile(dir, "README.md", "one\n", "first PR");
+    git(dir, ["checkout", "-b", "two", "main", "--quiet"]);
+    commitFile(dir, "README.md", "two\n", "second PR");
+    git(dir, ["checkout", "-b", "three", "main", "--quiet"]);
+    commitFile(dir, "independent.txt", "three\n", "third PR");
+    git(dir, ["checkout", "main", "--quiet"]);
+
+    assert.deepEqual(probeConflicts(dir, "main", ["one", "two", "three"]), {
+      base: [
+        { head: "one", clean: true },
+        { head: "two", clean: true },
+        { head: "three", clean: true },
+      ],
+      pairs: [
+        { left: "one", right: "two", clean: false },
+        { left: "one", right: "three", clean: true },
+        { left: "two", right: "three", clean: true },
+      ],
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+function worktreeFiles(dir: string): Record<string, Buffer> {
+  const files: Record<string, Buffer> = {};
+  for (const file of readdirSync(dir, { withFileTypes: true })) {
+    if (file.name === ".git") continue;
+    const path = join(dir, file.name);
+    if (file.isDirectory()) {
+      for (const [nested, bytes] of Object.entries(worktreeFiles(path))) {
+        files[join(file.name, nested)] = bytes;
+      }
+    } else {
+      files[file.name] = readFileSync(path);
+    }
+  }
+  return files;
+}
+
+test("clean, conflicting and failed probes preserve refs, dirty worktrees and index bytes", () => {
+  const { dir, cleanup } = makeRepo();
+  const worktree = join(dir, "linked");
+  try {
+    git(dir, ["checkout", "-b", "one", "main", "--quiet"]);
+    commitFile(dir, "README.md", "one\n", "first PR");
+    git(dir, ["checkout", "-b", "two", "main", "--quiet"]);
+    commitFile(dir, "README.md", "two\n", "second PR");
+    git(dir, ["checkout", "-b", "three", "main", "--quiet"]);
+    commitFile(dir, "independent.txt", "three\n", "third PR");
+    git(dir, ["checkout", "main", "--quiet"]);
+    commitFile(dir, "README.md", "base\n", "advance base");
+    git(dir, ["worktree", "add", "--quiet", worktree, "one"]);
+    for (const cwd of [dir, worktree]) {
+      writeFileSync(join(cwd, "README.md"), "staged\n");
+      git(cwd, ["add", "README.md"]);
+      writeFileSync(join(cwd, "README.md"), "unstaged\n");
+      writeFileSync(join(cwd, "loose.txt"), "untracked\n");
+    }
+    const state = () => ({
+      refs: git(dir, ["for-each-ref"]),
+      worktrees: git(dir, ["worktree", "list", "--porcelain"]),
+      checkouts: [dir, worktree].map((cwd) => ({
+        head: readFileSync(resolve(cwd, git(cwd, ["rev-parse", "--git-path", "HEAD"]))),
+        index: readFileSync(resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]))),
+        files: worktreeFiles(cwd),
+      })),
+    });
+    const before = state();
+    const expected = {
+      base: [
+        { head: "one", clean: false },
+        { head: "two", clean: false },
+        { head: "three", clean: true },
+      ],
+      pairs: [
+        { left: "one", right: "two", clean: false },
+        { left: "one", right: "three", clean: true },
+        { left: "two", right: "three", clean: true },
+      ],
+    };
+
+    for (const cwd of [dir, worktree]) {
+      assert.deepEqual(probeConflicts(cwd, "main", ["one", "two", "three"]), expected);
+      assert.deepEqual(state(), before);
+      assert.throws(() => probeConflicts(cwd, "missing-base", ["one"]));
+      assert.throws(() => probeConflicts(cwd, "main", ["missing-head"]));
+      assert.deepEqual(state(), before);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("the conflict probe accepts empty and single-head queues and commit IDs", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    const commit = git(dir, ["rev-parse", "HEAD"]);
+    assert.deepEqual(probeConflicts(dir, commit, []), { base: [], pairs: [] });
+    assert.deepEqual(probeConflicts(dir, commit, [commit]), {
+      base: [{ head: commit, clean: true }],
+      pairs: [],
+    });
+  } finally {
+    cleanup();
+  }
+});
+
+test("rerere replays a lookahead base-into-PR resolution after the preceding PR is squash-merged", () => {
+  const { dir, cleanup } = makeRepo();
+  const preview = join(dir, "preview");
+  try {
+    git(dir, ["config", "rerere.enabled", "true"]);
+    git(dir, ["config", "rerere.autoUpdate", "true"]);
+    git(dir, ["checkout", "-b", "ahead", "main", "--quiet"]);
+    commitFile(dir, "README.md", "ahead\n", "first PR shared change");
+    commitFile(dir, "ahead.txt", "ahead only\n", "first PR second commit");
+    git(dir, ["checkout", "-b", "behind", "main", "--quiet"]);
+    commitFile(dir, "README.md", "behind\n", "second PR shared change");
+    commitFile(dir, "behind.txt", "behind only\n", "second PR second commit");
+    const originalHead = git(dir, ["rev-parse", "behind"]);
+
+    git(dir, ["checkout", "-b", "lookahead-base", "main", "--quiet"]);
+    git(dir, ["merge", "--no-ff", "--no-edit", "ahead", "--quiet"]);
+    git(dir, ["worktree", "add", "--detach", "--quiet", preview, "behind"]);
+    const first = spawnSync("git", ["merge", "--no-commit", "--no-ff", "lookahead-base"], {
+      cwd: preview, encoding: "utf8",
+    });
+    assert.equal(first.status, 1, first.stderr);
+    assert.equal(git(preview, ["diff", "--name-only", "--diff-filter=U"]), "README.md");
+    writeFileSync(join(preview, "README.md"), "ahead and behind\n");
+    git(preview, ["rerere"]);
+    git(preview, ["merge", "--abort"]);
+    assert.equal(git(dir, ["rev-parse", "behind"]), originalHead);
+
+    git(dir, ["checkout", "main", "--quiet"]);
+    git(dir, ["merge", "--squash", "ahead", "--quiet"]);
+    git(dir, ["commit", "-m", "squash first PR", "--quiet"]);
+    assert.notEqual(git(dir, ["rev-parse", "main"]), git(dir, ["rev-parse", "lookahead-base"]));
+    assert.equal(spawnSync("git", ["merge-base", "--is-ancestor", "ahead", "main"], { cwd: dir }).status, 1);
+    assert.deepEqual(probeConflicts(dir, "main", ["behind"]).base, [{ head: "behind", clean: false }]);
+
+    git(dir, ["checkout", "behind", "--quiet"]);
+    const replay = spawnSync("git", ["merge", "--no-commit", "--no-ff", "main"], {
+      cwd: dir, encoding: "utf8",
+    });
+    // Merge still exits 1 after rerere resolves and stages every conflict.
+    assert.equal(replay.status, 1, replay.stderr);
+    assert.equal(git(dir, ["ls-files", "--unmerged"]), "");
+    assert.equal(git(dir, ["rerere", "remaining"]), "");
+    assert.equal(readFileSync(join(dir, "README.md"), "utf8"), "ahead and behind\n");
+    assert.equal(readFileSync(join(dir, "ahead.txt"), "utf8"), "ahead only\n");
+    assert.equal(readFileSync(join(dir, "behind.txt"), "utf8"), "behind only\n");
+    git(dir, ["commit", "-m", "merge squash-updated base using recorded resolution", "--quiet"]);
+    assert.equal(git(dir, ["status", "--porcelain", "--untracked-files=no"]), "");
+    assert.equal(git(dir, ["rev-parse", "behind^2"]), git(dir, ["rev-parse", "main"]));
+  } finally {
+    cleanup();
+  }
+});
 
 // --- done markers ------------------------------------------------------------
 
@@ -138,6 +332,117 @@ test("a Done marker naming a different integration branch doesn't count", () => 
       readyToMerge(dir, "integration-a", [{ issueNumber: 1, branch: "sandcastle/issue-1" }]),
       ["sandcastle/issue-1"],
     );
+  } finally {
+    cleanup();
+  }
+});
+
+// --- implementer complete marker -----------------------------------------
+
+test("markImplementerComplete writes trailer and hasImplementerComplete recognises it", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    assert.equal(hasImplementerComplete(dir, 42), false);
+    markImplementerComplete(dir, 42);
+    assert.equal(hasImplementerComplete(dir, 42), true);
+    assert.equal(hasImplementerComplete(dir, 99), false);
+  } finally {
+    cleanup();
+  }
+});
+
+test("when a commit lands after markImplementerComplete, hasImplementerComplete is invalidated", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    markImplementerComplete(dir, 42);
+    assert.equal(hasImplementerComplete(dir, 42), true);
+
+    commitFile(dir, "fix.txt", "fix content\n", "a later commit");
+    assert.equal(hasImplementerComplete(dir, 42), false);
+  } finally {
+    cleanup();
+  }
+});
+
+// --- reviewer complete marker --------------------------------------------
+
+test("markReviewerComplete writes trailer and hasReviewerComplete recognises it", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    assert.equal(hasReviewerComplete(dir, 42), false);
+    markReviewerComplete(dir, 42);
+    assert.equal(hasReviewerComplete(dir, 42), true);
+    assert.equal(hasReviewerComplete(dir, 99), false);
+    // Code reviewed is also code implemented
+    assert.equal(hasImplementerComplete(dir, 42), true);
+  } finally {
+    cleanup();
+  }
+});
+
+test("when a commit lands after markReviewerComplete, hasReviewerComplete is invalidated", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    markReviewerComplete(dir, 42);
+    assert.equal(hasReviewerComplete(dir, 42), true);
+
+    commitFile(dir, "fix.txt", "fix content\n", "a later commit");
+    assert.equal(hasReviewerComplete(dir, 42), false);
+  } finally {
+    cleanup();
+  }
+});
+
+// --- PR body marker ------------------------------------------------------
+
+test("markPrWritten records the body, and recordedPr reads it back off the named branch", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    git(dir, ["checkout", "-b", "sandcastle/batch-1", "--quiet"]);
+    assert.equal(recordedPr(dir, "sandcastle/batch-1")?.body, undefined);
+
+    markPrWritten(dir, "sandcastle/batch-1", { body: "## Summary\n\nFixed something." });
+    // Read off the branch, not whatever this checkout happens to have out.
+    git(dir, ["checkout", "main", "--quiet"]);
+    assert.equal(recordedPr(dir, "sandcastle/batch-1")?.body, "## Summary\n\nFixed something.");
+  } finally {
+    cleanup();
+  }
+});
+
+test("markPrWritten records the title beside the body, and a marker without one reads back with no title", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    markPrWritten(dir, "main", { title: "Return the cached result when a save is unchanged", body: "## Summary" });
+    assert.deepEqual(recordedPr(dir, "main"), {
+      title: "Return the cached result when a save is unchanged",
+      body: "## Summary",
+    });
+    markPrWritten(dir, "main", { body: "## Summary" });
+    assert.deepEqual(recordedPr(dir, "main"), { body: "## Summary" });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a PR body written for another batch is not this branch's", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    git(dir, ["checkout", "-b", "sandcastle/batch-1", "--quiet"]);
+    markPrWritten(dir, "sandcastle/batch-1", { body: "## Summary" });
+    git(dir, ["branch", "sandcastle/batch-2"]);
+    assert.equal(recordedPr(dir, "sandcastle/batch-2")?.body, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("when a commit lands after markPrWritten, the recorded PR body is gone", () => {
+  const { dir, cleanup } = makeRepo();
+  try {
+    markPrWritten(dir, "main", { body: "## Summary" });
+    commitFile(dir, "fix.txt", "fix content\n", "a later commit");
+    assert.equal(recordedPr(dir, "main")?.body, undefined);
   } finally {
     cleanup();
   }
@@ -362,7 +667,7 @@ test("a batch branch never pushed has no remote to catch up with", () => {
   const { dir, cleanup } = makeRepo();
   try {
     git(dir, ["branch", "batch", "main"]);
-    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch"), "no-remote");
+    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch", "owned"), "no-remote");
   } finally {
     cleanup();
   }
@@ -375,7 +680,7 @@ test("a batch branch behind its remote copy is fast-forwarded to it", () => {
     commitFile(dir, "main.txt", "update\n", "update main");
     setRemote(dir, "batch", "main");
 
-    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch"), "fast-forwarded");
+    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch", "owned"), "fast-forwarded");
     assert.equal(git(dir, ["rev-parse", "batch"]), git(dir, ["rev-parse", "main"]));
   } finally {
     cleanup();
@@ -384,13 +689,13 @@ test("a batch branch behind its remote copy is fast-forwarded to it", () => {
 
 test("a batch branch checked out in a worktree is fast-forwarded there, files included", () => {
   const { dir, cleanup } = makeRepo();
-  const worktree = mkdtempSync(join(tmpdir(), "gitfacts-wt-"));
+  const worktree = join(dir, "owned", "batch");
   try {
     commitFile(dir, "main.txt", "update\n", "update main");
     setRemote(dir, "batch", "main");
     git(dir, ["worktree", "add", "--quiet", "-b", "batch", worktree, "main~1"]);
 
-    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch"), "fast-forwarded");
+    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch", "owned"), "fast-forwarded");
     assert.equal(git(worktree, ["rev-parse", "HEAD"]), git(dir, ["rev-parse", "main"]));
     assert.equal(git(worktree, ["status", "--porcelain"]), "");
   } finally {
@@ -407,7 +712,7 @@ test("a batch branch ahead of its remote copy keeps its local commits", () => {
     commitFile(dir, "local.txt", "local\n", "local work");
     const tip = git(dir, ["rev-parse", "batch"]);
 
-    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch"), "up-to-date");
+    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch", "owned"), "up-to-date");
     assert.equal(git(dir, ["rev-parse", "batch"]), tip);
   } finally {
     cleanup();
@@ -424,7 +729,7 @@ test("a batch branch diverged from its remote copy is left untouched", () => {
     commitFile(dir, "remote.txt", "remote\n", "remote work");
     setRemote(dir, "batch", "main");
 
-    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch"), "diverged");
+    assert.equal(catchUpWithRemote(dir, "batch", "origin/batch", "owned"), "diverged");
     assert.equal(git(dir, ["rev-parse", "batch"]), tip);
   } finally {
     cleanup();
@@ -575,6 +880,32 @@ test("an issue branch already on main is prunable without a batch", () => {
       }),
       { batches: [], issues: ["sandcastle/issue-1"] },
     );
+  } finally {
+    cleanup();
+  }
+});
+
+/** Catch-up cannot change a foreign checkout, including a similarly prefixed folder. */
+test("a foreign worktree keeps its HEAD and loose files when its remote has moved", () => {
+  const { dir, cleanup } = makeRepo();
+  const worktree = join(dir, "owned-sibling", "hand fix żółć\nsession");
+  try {
+    commitFile(dir, "main.txt", "update\n", "update main");
+    setRemote(dir, "batch", "main");
+    git(dir, ["worktree", "add", "--quiet", "-b", "batch", worktree, "main~1"]);
+    writeFileSync(join(worktree, "README.md"), "unfinished hand fix\n");
+    writeFileSync(join(worktree, "loose.txt"), "loose work\n");
+    const head = git(worktree, ["rev-parse", "HEAD"]);
+    const status = git(worktree, ["status", "--porcelain"]);
+
+    assert.equal(foreignWorktreeHolding(dir, "batch", "owned"), worktree);
+    assert.equal(foreignWorktreeHolding(dir, "missing", "owned"), undefined);
+    assert.throws(() => catchUpWithRemote(dir, "batch", "origin/batch", "owned"), (error) =>
+      error instanceof Error && error.message.includes(worktree));
+    assert.equal(git(worktree, ["rev-parse", "HEAD"]), head);
+    assert.equal(git(worktree, ["status", "--porcelain"]), status);
+    assert.equal(readFileSync(join(worktree, "README.md"), "utf8"), "unfinished hand fix\n");
+    assert.equal(readFileSync(join(worktree, "loose.txt"), "utf8"), "loose work\n");
   } finally {
     cleanup();
   }
