@@ -2,6 +2,9 @@
 // (AntoniEntrepreneur/sandcastle-loop), and what its PR says. Pure; export.mts
 // reads git and writes the pack's clone.
 
+import { AGENT_FACTS, DOCKERFILE_SHARED, GIT_GUARD_PATH, PROMPT_SKILLS, type AgentFacts } from "./agentFacts.mts";
+import type { AgentKind } from "./rolePlan.mts";
+
 /** Files the project owns: an update never overwrites them, so they travel only as examples. */
 export const PROJECT_OWNED_FILES = [
   ".sandcastle/sandcastle.config.mts",
@@ -21,17 +24,31 @@ export interface PackManifest {
   files: string[];
   /** Project-owned paths, shipped under `examples/<project>/` as starting points. */
   projectFiles: string[];
+  /** What each agent needs from a project (lib/agentFacts.mts). */
+  agents: Record<AgentKind, AgentFacts>;
+  /** Python regexes every project's Dockerfile must match. */
+  dockerfileShared: string[];
+  /** Skill name to the pack prompts that call it. */
+  skills: Record<string, string[]>;
+}
+
+/** The manifest for one export: what was copied, plus what each agent needs. */
+export function packManifest(
+  taken: Pick<PackManifest, "engineVersion" | "sourceCommit" | "files" | "projectFiles">,
+): PackManifest {
+  return { ...taken, agents: AGENT_FACTS, dockerfileShared: DOCKERFILE_SHARED, skills: PROMPT_SKILLS };
 }
 
 /**
  * The tracked paths an export copies as pack-owned: everything under
- * `.sandcastle/` the project doesn't own, and the engine patch.
+ * `.sandcastle/` the project doesn't own, the git guard and the engine patch.
  */
 export function packOwnedFiles(tracked: string[]): string[] {
   return tracked
     .filter(
       (path) =>
         (path.startsWith(".sandcastle/") && !PROJECT_OWNED_FILES.includes(path)) ||
+        path === GIT_GUARD_PATH ||
         /^patches\/@ai-hero\+sandcastle\+[^/]+\.patch$/.test(path),
     )
     .sort();

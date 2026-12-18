@@ -15,10 +15,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   PROJECT_OWNED_FILES,
   exportPrBody,
+  packManifest,
   packOwnedFiles,
   type PackManifest,
 } from "./lib/exportPlan.mts";
@@ -28,6 +30,8 @@ const SOURCE_REPO = "OptimisedMath/iletobedzie";
 const EXAMPLES_DIR = "examples/iletobedzie";
 const EXPORT_BRANCH = "export";
 const SOURCE_REF = "origin/main";
+/** The code an export runs, relative to this file's folder. */
+const EXPORTER_FILES = ["export.mts", "lib/exportPlan.mts", "lib/agentFacts.mts"];
 
 const token = process.env.GH_TOKEN;
 if (!token) {
@@ -47,7 +51,19 @@ function sourceFile(path: string): Buffer {
 
 run("git", ["fetch", "--quiet", "origin", "main"]);
 const sourceCommit = run("git", ["rev-parse", SOURCE_REF]);
-const tracked = run("git", ["ls-tree", "-r", "--name-only", sourceCommit, "--", ".sandcastle", "patches"]).split("\n");
+
+// The files come from the source commit, but the manifest and the file list come
+// from the code running here: a stale checkout would export new files and leave
+// them out of both.
+const stale = EXPORTER_FILES.filter(
+  (path) => !readFileSync(fileURLToPath(new URL(path, import.meta.url))).equals(sourceFile(`.sandcastle/${path}`)),
+);
+if (stale.length > 0) {
+  console.error(`This checkout's exporter differs from ${SOURCE_REF} (${stale.join(", ")}). Update the checkout, then export again.`);
+  process.exit(1);
+}
+
+const tracked = run("git", ["ls-tree", "-r", "--name-only", sourceCommit, "--", ".sandcastle", ".agents/hooks", "patches"]).split("\n");
 const files = packOwnedFiles(tracked);
 const projectFiles = PROJECT_OWNED_FILES.filter((path) => tracked.includes(path));
 const lock = JSON.parse(sourceFile("package-lock.json").toString("utf-8"));
@@ -73,7 +89,7 @@ try {
   mkdirSync(join(clone, EXAMPLES_DIR), { recursive: true });
   for (const path of projectFiles) writeFileSync(join(clone, EXAMPLES_DIR, basename(path)), sourceFile(path));
 
-  const manifest: PackManifest = { engineVersion, sourceCommit, files, projectFiles };
+  const manifest = packManifest({ engineVersion, sourceCommit, files, projectFiles });
   // Compare without the commit, or every export would differ by its own stamp.
   const contentChanged =
     run("git", ["status", "--porcelain", "--", ".", ":!manifest.json"], clone) !== "" ||
