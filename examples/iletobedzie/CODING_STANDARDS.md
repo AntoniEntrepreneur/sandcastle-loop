@@ -4,15 +4,12 @@ Triggered pointers into this repo's real standards — the rules live in the lin
 
 ## Style
 
-- Python formatting belongs to black: reformat with `uv run black backend scripts tests`, and let `pyproject.toml` own the version settings.
-- TypeScript: no `any`, no unchecked casts.
-- Wire shapes: `backend/models.py` (Pydantic) is mirrored by `frontend/lib/session/types.ts` and `frontend/lib/types.ts`. A changed field updates both; JSON field names are stable wire format.
+- Python types: fix the type rather than silence it; where restructuring would be worse, use `# pyright: ignore[<rule>]` with a reason in the same comment. A bare `# pyright: ignore` or `# type: ignore` is a finding.
+- TypeScript: no unchecked `as` casts.
 
 ## Docstrings and comments
 
 `docs/agents/documentation.md` whenever the diff adds or edits a module, class, function, test, comment, or prose doc — TypeScript included.
-
-Its Docstrings, Comments and Tests sections are the specification. `make lint` only catches `Args:`/`Returns:` sections, so the one-line-docstring rule, the why-not-what comment rule, and the Polish-one-liner exemption for problem generators are all the reviewer's to enforce.
 
 ## Architecture
 
